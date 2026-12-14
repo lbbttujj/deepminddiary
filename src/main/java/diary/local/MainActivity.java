@@ -26,7 +26,8 @@ public class MainActivity extends Activity {
     private TextView expand, delete;
     private UUID reading;
     private boolean expanded;
-    private TextView writeTab, historyTab, save, count, today;
+    private TextView writeTab, historyTab, save, tagButton, today;
+    private final Set<String> selected = new LinkedHashSet<>();
     private EditText editor;
     private Journal journal;
     private AtomicFile file;
@@ -94,7 +95,7 @@ public class MainActivity extends Activity {
         title.setPadding(dp(10), 0, 0, 0);
         fill(top, title);
         TextView menu = action("•••", this::menu);
-        menu.setContentDescription("Экспорт и импорт");
+        menu.setContentDescription("Теги, экспорт и импорт");
         menu.setBackground(pill(SOFT, 28));
         top.addView(menu, dp(54), dp(48));
         root.addView(top, -1, dp(60));
@@ -132,8 +133,13 @@ public class MainActivity extends Activity {
         editor.setSelection(editor.length());
         fill(card, editor);
         LinearLayout foot = box(false);
-        count = label("", 13, MUTED, false);
-        fill(foot, count);
+        selected.addAll(drafts.getStringSet("tags", Collections.emptySet()));
+        tagButton = action("# Теги", () -> chooseTags(null));
+        tagButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        tagButton.setPadding(dp(4), 0, dp(8), 0);
+        tagButton.setSingleLine();
+        tagButton.setEllipsize(TextUtils.TruncateAt.END);
+        fill(foot, tagButton);
         save = action("Сохранить  ↑", this::save);
         save.setTextColor(Color.WHITE);
         save.setBackground(pill(INK, 26));
@@ -161,10 +167,10 @@ public class MainActivity extends Activity {
                 editor.setSelection(start, end);
         }
         task(() -> {
-            try { return new Journal().merge(read(file.openRead())); }
+            try { return Journal.load(read(file.openRead())); }
             catch (FileNotFoundException e) {
                 if (file.getBaseFile().exists()) throw e;
-                return new Journal();
+                return Journal.fresh();
             }
         }, result -> {
             journal = result;
@@ -229,18 +235,20 @@ public class MainActivity extends Activity {
         save.setEnabled(enabled);
         save.setAlpha(enabled ? 1f : .38f);
         if (delete != null) delete.setEnabled(!busy);
-        count.setText(editor.length() == 0 ? "" : String.valueOf(editor.length()));
+        tagButton.setEnabled(journal != null && !busy);
+        if (journal != null) selected.retainAll(journal.tags);
+        tagButton.setText(selected.isEmpty() ? "# Теги" : hashtags(selected));
     }
 
     private void save() {
         String text = editor.getText().toString();
-        Journal.Entry item = new Journal.Entry(UUID.randomUUID(), OffsetDateTime.now(), text);
-        Journal next = new Journal();
-        next.entries.putAll(journal.entries);
+        Journal.Entry item = new Journal.Entry(UUID.randomUUID(), OffsetDateTime.now(), text, selected);
+        Journal next = journal.copy();
         next.entries.put(item.id, item);
         task(() -> persist(next), result -> {
             journal = result;
             if (text.equals(editor.getText().toString())) {
+                setDraftTags(Collections.emptySet());
                 editor.setText("");
                 drafts.edit().remove("text").apply();
                 hideKeyboard();
@@ -277,6 +285,7 @@ public class MainActivity extends Activity {
                 panel.setPadding(dp(18), dp(14), dp(18), dp(18));
                 panel.setBackground(pill(SOFT, 22));
                 panel.addView(label(e.date.format(DateTimeFormatter.ofPattern("HH:mm")), 13, MUTED, true));
+                if (!e.tags.isEmpty()) panel.addView(label(hashtags(e.tags), 14, MUTED, true));
                 TextView body = label(e.text, 17, INK, false);
                 body.setPadding(0, dp(6), 0, 0);
                 body.setLineSpacing(dp(3), 1);
@@ -324,6 +333,10 @@ public class MainActivity extends Activity {
         LinearLayout page = box(true);
         String stamp = entry.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy · HH:mm", RU));
         page.addView(label(stamp, 16, MUTED, true), -1, dp(52));
+        TextView tags = action(entry.tags.isEmpty() ? "+ Теги" : hashtags(entry.tags),
+                () -> { if (!busy) chooseTags(entry); });
+        tags.setBackground(pill(SOFT, 20));
+        page.addView(tags, -2, -2);
         TextView body = label(entry.text, 19, INK, false);
         body.setTextIsSelectable(true);
         body.setLineSpacing(dp(5), 1);
@@ -366,10 +379,108 @@ public class MainActivity extends Activity {
         else super.onBackPressed();
     }
 
+    private String hashtags(Set<String> names) {
+        return "#" + TextUtils.join("  #", names);
+    }
+
+    private void setDraftTags(Set<String> names) {
+        selected.clear();
+        selected.addAll(names);
+        drafts.edit().putStringSet("tags", new LinkedHashSet<>(selected)).apply();
+        update();
+    }
+
+    private void chooseTags(Journal.Entry entry) {
+        String[] names = journal.tags.toArray(new String[0]);
+        Set<String> choice = new LinkedHashSet<>(entry == null ? selected : entry.tags);
+        boolean[] checked = new boolean[names.length];
+        for (int i = 0; i < names.length; i++) checked[i] = choice.contains(names[i]);
+        AlertDialog.Builder picker = new AlertDialog.Builder(this).setTitle("Теги записи");
+        if (names.length == 0) picker.setMessage("Добавьте первый тег в разделе «Управление».");
+        else picker.setMultiChoiceItems(names, checked, (d, i, enabled) -> {
+            if (enabled) choice.add(names[i]);
+            else choice.remove(names[i]);
+        });
+        picker.setNegativeButton("Отмена", null)
+                .setPositiveButton("Готово", (d, i) -> applyTags(entry, choice, null))
+                .setNeutralButton("Управление", (d, i) -> applyTags(entry, choice, this::manageTags))
+                .show();
+    }
+
+    private void applyTags(Journal.Entry entry, Set<String> choice, Runnable after) {
+        if (entry == null) setDraftTags(choice);
+        else if (!entry.tags.equals(choice)) {
+            Journal next = journal.copy();
+            next.entries.put(entry.id, new Journal.Entry(entry.id, entry.date, entry.text, choice));
+            saveTags(next, after);
+            return;
+        }
+        if (after != null) after.run();
+    }
+
+    private void saveTags(Journal next, Runnable after) {
+        task(() -> persist(next), result -> {
+            journal = result;
+            Set<String> remaining = new LinkedHashSet<>(selected);
+            remaining.retainAll(result.tags);
+            setDraftTags(remaining);
+            if (showingHistory) render();
+            if (reading != null) {
+                Journal.Entry current = result.entries.get(reading);
+                closeEntry();
+                openEntry(current);
+            }
+            if (after != null) after.run();
+        }, "Не удалось сохранить теги");
+    }
+
+    private void manageTags() {
+        String[] names = journal.tags.toArray(new String[0]);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Управление тегами");
+        if (names.length == 0) dialog.setMessage("Тегов пока нет");
+        else {
+            String[] rows = new String[names.length];
+            for (int i = 0; i < names.length; i++) rows[i] = "Удалить  #" + names[i];
+            dialog.setItems(rows, (d, i) -> new AlertDialog.Builder(this)
+                    .setTitle("Удалить тег «" + names[i] + "»?")
+                    .setMessage("Тег исчезнет из всех записей. Текст записей сохранится.")
+                    .setNegativeButton("Отмена", (cancel, button) -> manageTags())
+                    .setPositiveButton("Удалить", (confirm, button) ->
+                            saveTags(journal.withoutTag(names[i]), this::manageTags)).show());
+        }
+        dialog.setNegativeButton("Закрыть", null)
+                .setPositiveButton("+ Добавить", (d, i) -> addTag()).show();
+    }
+
+    private void addTag() {
+        EditText input = new EditText(this);
+        input.setHint("Название тега");
+        input.setSingleLine();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Новый тег")
+                .setView(input).setNegativeButton("Отмена", null)
+                .setPositiveButton("Добавить", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name;
+            try { name = Journal.normalize(input.getText().toString()); }
+            catch (IllegalArgumentException ex) {
+                input.setError("Введите от 1 до 40 символов");
+                return;
+            }
+            Journal next = journal.copy();
+            if (!next.tags.add(name)) {
+                input.setError("Такой тег уже есть");
+                return;
+            }
+            dialog.dismiss();
+            saveTags(next, this::manageTags);
+        });
+    }
+
     private void menu() {
         if (busy || journal == null) { toast("Дневник пока недоступен"); return; }
         new AlertDialog.Builder(this).setTitle("Данные дневника")
-                .setItems(new String[]{"Сохранить и поделиться JSON", "Импортировать JSON"}, (d, i) -> {
+                .setItems(new String[]{"Сохранить и поделиться JSON", "Импортировать JSON", "Управление тегами"}, (d, i) -> {
+                    if (i == 2) { manageTags(); return; }
                     Intent pick = new Intent(i == 0 ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
                     pick.addCategory(Intent.CATEGORY_OPENABLE);
                     pick.setType(i == 0 ? "application/json" : "*/*");
@@ -408,14 +519,19 @@ public class MainActivity extends Activity {
         } else if (request == IMPORT) {
             task(() -> snapshot.merge(read(getContentResolver().openInputStream(uri))), merged -> {
                 int added = merged.entries.size() - snapshot.entries.size();
-                if (added == 0) { toast("Новых записей нет"); return; }
-                new AlertDialog.Builder(this).setTitle("Добавить записи: " + added + "?")
-                        .setMessage("Текущие записи сохранятся.")
+                boolean changed = !merged.tags.equals(snapshot.tags);
+                if (added == 0 && !changed) {
+                    for (Journal.Entry e : merged.entries.values())
+                        if (snapshot.entries.get(e.id) != e) { changed = true; break; }
+                    if (!changed) { toast("Новых записей и тегов нет"); return; }
+                }
+                new AlertDialog.Builder(this).setTitle("Импортировать записи и теги?")
+                        .setMessage("Новых записей: " + added + ". Теги объединятся.")
                         .setNegativeButton("Отмена", null)
                         .setPositiveButton("Добавить", (d, i) -> task(() -> persist(merged), result -> {
                             journal = result;
                             select(true);
-                            toast("Добавлено: " + added);
+                            toast("Импорт завершён");
                         }, "Не удалось сохранить дневник. Лимит — 16 МБ.")).show();
             }, "Проверьте формат JSON, размер файла и совпадения ID. Дневник не изменён.");
         }
