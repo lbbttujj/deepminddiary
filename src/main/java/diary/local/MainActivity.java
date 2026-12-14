@@ -179,7 +179,12 @@ public class MainActivity extends Activity {
                 render();
                 if (state != null && state.containsKey("reading")) {
                     Journal.Entry entry = journal.entries.get(UUID.fromString(state.getString("reading")));
-                    if (entry != null) openEntry(entry);
+                    if (entry != null) {
+                        openEntry(entry);
+                        Bundle draft = (Bundle)getLastNonConfigurationInstance();
+                        if (draft != null && entry.id.toString().equals(draft.getString("id")))
+                            editEntry(entry, draft);
+                    }
                 }
             }
         }, "Не удалось открыть дневник. Файл оставлен без изменений.");
@@ -236,6 +241,7 @@ public class MainActivity extends Activity {
 
     private void update() {
         boolean enabled = journal != null && !busy && !editor.getText().toString().trim().isEmpty();
+        if (revision != null) revision.setEnabled(!busy);
         save.setEnabled(enabled);
         save.setAlpha(enabled ? 1f : .38f);
         if (delete != null) delete.setEnabled(!busy);
@@ -425,11 +431,15 @@ public class MainActivity extends Activity {
         history.setVisibility(View.GONE);
         LinearLayout toolbar = box(false);
         toolbar.addView(action("← Назад", this::closeEntry));
-        fill(toolbar, new Space(this));
+        TextView edit = action("Изменить", () -> editEntry(entry, null));
+        edit.setBackground(pill(SOFT, 24));
+        fill(toolbar, edit);
         delete = action("Удалить", () -> confirmDelete(entry));
         delete.setTextColor(0xffbb2929);
         delete.setEnabled(!busy);
         toolbar.addView(delete);
+        for (int i = 0; i < toolbar.getChildCount(); i++)
+            toolbar.getChildAt(i).setPadding(dp(6), 0, dp(6), 0);
         reader.addView(toolbar, -1, dp(54));
 
         ScrollView scroll = new ScrollView(this);
@@ -450,6 +460,104 @@ public class MainActivity extends Activity {
         reader.setVisibility(View.VISIBLE);
         reader.setAlpha(0);
         reader.animate().alpha(1).setDuration(180).start();
+    }
+
+    private EditText revision;
+    private TextView revisionTags;
+    private final Set<String> revisedTags = new LinkedHashSet<>();
+    private final Set<String> availableTags = new LinkedHashSet<>();
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        if (revision == null) return null;
+        Bundle draft = new Bundle();
+        draft.putString("id", reading.toString());
+        draft.putString("body", revision.getText().toString());
+        draft.putInt("cursor", revision.getSelectionEnd());
+        draft.putStringArrayList("tags", new ArrayList<>(revisedTags));
+        draft.putStringArrayList("available", new ArrayList<>(availableTags));
+        return draft;
+    }
+
+    private void editEntry(Journal.Entry entry, Bundle retained) {
+        if (busy) return;
+        reader.removeAllViews();
+        delete = null;
+        revisedTags.clear();
+        availableTags.clear();
+        revisedTags.addAll(retained == null ? entry.tags : retained.getStringArrayList("tags"));
+        availableTags.addAll(retained == null ? journal.tags : retained.getStringArrayList("available"));
+        LinearLayout bar = box(false);
+        bar.addView(action("Отмена", this::cancelEdit));
+        fill(bar, new Space(this));
+        TextView commit = action("Сохранить", () -> saveEdit(entry));
+        commit.setBackground(pill(INK, 26));
+        commit.setTextColor(Color.WHITE);
+        bar.addView(commit);
+        reader.addView(bar, -1, dp(58));
+        reader.addView(label(entry.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy · HH:mm", RU)),
+                15, MUTED, true), -1, dp(42));
+        revision = new EditText(this);
+        revision.setBackground(null);
+        revision.setGravity(Gravity.TOP | Gravity.START);
+        revision.setTextColor(INK);
+        revision.setTextSize(18);
+        revision.setHint("Текст записи");
+        revision.setLineSpacing(dp(4), 1);
+        revision.setInputType(editor.getInputType());
+        revision.setImeOptions(editor.getImeOptions());
+        revision.setText(retained == null ? entry.text : retained.getString("body"));
+        int cursor = retained == null ? revision.length() : retained.getInt("cursor");
+        revision.setSelection(Math.max(0, Math.min(cursor, revision.length())));
+        fill(reader, revision);
+        revisionTags = action("", () -> { if (!busy) chooseTags(entry); });
+        revisionTags.setBackground(pill(SOFT, 24));
+        revisionTags.setSingleLine();
+        revisionTags.setEllipsize(TextUtils.TruncateAt.END);
+        refreshRevisionTags();
+        reader.addView(revisionTags, -2, dp(48));
+        revision.requestFocus();
+    }
+
+    private void refreshRevisionTags() {
+        revisionTags.setText(revisedTags.isEmpty() ? "+ Теги" : hashtags(revisedTags));
+    }
+
+    private void finishEdit(Journal.Entry entry) {
+        revision = null;
+        revisionTags = null;
+        closeEntry();
+        openEntry(entry);
+    }
+
+    private void cancelEdit() {
+        if (busy) return;
+        Journal.Entry entry = journal.entries.get(reading);
+        if (entry.text.contentEquals(revision.getText()) && entry.tags.equals(revisedTags)
+                && journal.tags.equals(availableTags)) {
+            finishEdit(entry);
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Отменить изменения?")
+                .setMessage("Запись останется в прежнем виде.")
+                .setNegativeButton("Продолжить", null)
+                .setPositiveButton("Отменить изменения", (d, i) -> finishEdit(entry)).show();
+    }
+
+    private void saveEdit(Journal.Entry entry) {
+        if (busy) return;
+        String text = revision.getText().toString();
+        if (text.trim().isEmpty()) {
+            revision.setError("Введите текст записи");
+            return;
+        }
+        Journal next = journal.edit(entry.id, text, revisedTags);
+        next.tags.addAll(availableTags);
+        task(() -> persist(next), result -> {
+            journal = result;
+            finishEdit(result.entries.get(entry.id));
+            render();
+            toast("Изменения сохранены");
+        }, "Не удалось сохранить изменения. Попробуйте ещё раз.");
     }
 
     private void closeEntry() {
@@ -477,7 +585,8 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (reading != null) closeEntry();
+        if (revision != null) cancelEdit();
+        else if (reading != null) closeEntry();
         else if (expanded) expandEditor(false);
         else super.onBackPressed();
     }
@@ -507,8 +616,9 @@ public class MainActivity extends Activity {
                 "Теги записи", 21, INK, true);
         panel.addView(title, -1, dp(48));
         Set<String> choice = new LinkedHashSet<>(filtering ? filters :
-                entry == null ? selected : entry.tags);
+                entry == null ? selected : revision != null ? revisedTags : entry.tags);
         Journal next = journal.copy();
+        if (revision != null) next.tags.addAll(availableTags);
         LinearLayout list = box(true);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
@@ -606,6 +716,13 @@ public class MainActivity extends Activity {
                 filters.clear();
                 filters.addAll(choice);
                 render();
+                return;
+            }
+            if (revision != null) {
+                revisedTags.clear();
+                revisedTags.addAll(choice);
+                availableTags.addAll(next.tags);
+                refreshRevisionTags();
                 return;
             }
             Journal changed = next;

@@ -100,6 +100,14 @@ final class Journal {
         return result;
     }
 
+    Journal edit(UUID id, String text, Set<String> names) {
+        Entry original = Objects.requireNonNull(entries.get(id));
+        Journal next = copy();
+        next.tags.addAll(names);
+        next.entries.put(id, new Entry(id, original.date, text, names));
+        return next;
+    }
+
     Journal without(UUID id) {
         Journal result = copy();
         if (result.entries.remove(id) == null) throw new IllegalArgumentException();

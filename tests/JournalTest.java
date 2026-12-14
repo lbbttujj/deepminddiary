@@ -65,6 +65,18 @@ public class JournalTest {
         assert search.search("план отсутствует", day, both).isEmpty();
         assert search.search("", day, java.util.Collections.emptySet()).size() == 1;
         assert search.history().get(0) == other;
+        Journal edited = Journal.load(search.edit(match.id, "Новый текст", java.util.Collections.singleton("дом")).encode());
+        assert edited.entries.size() == search.entries.size();
+        assert edited.entries.get(match.id).date.equals(match.date);
+        assert edited.entries.get(other.id).text.equals(other.text);
+        assert edited.search("новый", day, java.util.Collections.singleton("дом")).size() == 1;
+        assert edited.search("план", day, both).isEmpty();
+        assert search.entries.get(match.id).text.equals(match.text);
+        assert !search.tags.contains("дом");
+        try {
+            search.edit(match.id, "  ", both);
+            throw new AssertionError("Blank edit");
+        } catch (IllegalArgumentException expected) {}
         System.out.println("Journal tests passed");
     }
 }
