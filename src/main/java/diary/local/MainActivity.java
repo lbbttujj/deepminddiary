@@ -149,6 +149,7 @@ public class MainActivity extends Activity {
         fill(root, compose);
         history = box(true);
         fill(root, history);
+        setupSearch(state);
         reader = box(true);
         reader.setVisibility(View.GONE);
         fill(root, reader);
@@ -195,6 +196,9 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
+        out.putString("query", search.getText().toString());
+        if (day != null) out.putString("day", day.toString());
+        out.putStringArrayList("filters", new ArrayList<>(filters));
         out.putBoolean("history", showingHistory);
         out.putBoolean("expanded", expanded);
         out.putInt("start", editor.getSelectionStart());
@@ -258,16 +262,113 @@ public class MainActivity extends Activity {
         }, "Не удалось сохранить. Проверьте свободное место и размер дневника.");
     }
 
+    private LinearLayout results;
+    private EditText search;
+    private TextView dateButton, filterButton, reset;
+    private LocalDate day;
+    private final Set<String> filters = new LinkedHashSet<>();
+    private int generation;
+
+    private EditText field(String hint) {
+        EditText input = new EditText(this);
+        input.setSingleLine();
+        input.setTextSize(16);
+        input.setTextColor(INK);
+        input.setHintTextColor(MUTED);
+        input.setHint(hint);
+        input.setBackground(pill(SOFT, 24));
+        input.setPadding(dp(16), 0, dp(12), 0);
+        return input;
+    }
+
+    private void setupSearch(Bundle state) {
+        search = field("Поиск по записям");
+        if (state != null) {
+            search.setText(state.getString("query", ""));
+            if (state.containsKey("day")) day = LocalDate.parse(state.getString("day"));
+            if (state.containsKey("filters")) filters.addAll(state.getStringArrayList("filters"));
+        }
+        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        search.setOnEditorActionListener((v, id, event) -> { hideKeyboard(); return true; });
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int start,int n,int after) {}
+            public void onTextChanged(CharSequence s,int start,int before,int n) {}
+            public void afterTextChanged(Editable s) { render(); }
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(48));
+        params.topMargin = dp(12);
+        history.addView(search, params);
+        LinearLayout bar = box(false);
+        dateButton = action("Дата", () -> {
+            LocalDate initial = day == null ? LocalDate.now() : day;
+            new DatePickerDialog(this, (picker, y, m, d) -> {
+                day = LocalDate.of(y, m + 1, d);
+                render();
+            }, initial.getYear(), initial.getMonthValue()-1, initial.getDayOfMonth()).show();
+        });
+        filterButton = action("Теги", () -> {
+            if (journal != null && !busy) tagSheet(null, false, true);
+        });
+        reset = action("Сбросить", () -> {
+            day = null;
+            filters.clear();
+            search.setText("");
+            hideKeyboard();
+        });
+        for (TextView button : new TextView[]{dateButton, filterButton, reset}) {
+            button.setPadding(dp(6), 0, dp(6), 0);
+            button.setTextSize(14);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            lp.setMarginEnd(dp(4));
+            bar.addView(button, lp);
+        }
+        history.addView(bar, -1, dp(56));
+        results = box(true);
+        fill(history, results);
+    }
+
+    private void styleFilter(TextView button, String title, boolean active) {
+        button.setText(title);
+        button.setBackground(pill(active ? INK : SOFT, 24));
+        button.setTextColor(active ? Color.WHITE : INK);
+    }
+
     private void render() {
-        history.removeAllViews();
-        if (journal == null || journal.entries.isEmpty()) {
-            TextView empty = label(journal == null ? "Открываем дневник…" :
-                    "Здесь появятся ваши записи\nпо дням", 17, MUTED, false);
-            empty.setGravity(Gravity.CENTER);
-            fill(history, empty);
+        int request = ++generation;
+        Journal source = journal;
+        if (source != null) filters.retainAll(source.tags);
+        LocalDate date = day;
+        String query = search.getText().toString().trim();
+        Set<String> tags = new LinkedHashSet<>(filters);
+        styleFilter(dateButton, date == null ? "Дата" :
+                date.format(DateTimeFormatter.ofPattern("dd.MM.yy")), date != null);
+        styleFilter(filterButton, tags.isEmpty() ? "Теги" : "Теги · " + tags.size(), !tags.isEmpty());
+        reset.setVisibility(date == null && tags.isEmpty() && query.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        if (source == null || source.entries.isEmpty()) {
+            showRows(Collections.emptyList());
             return;
         }
-        List<Journal.Entry> rows = journal.history();
+        search.postDelayed(() -> {
+            if (request != generation || isDestroyed()) return;
+            IO.execute(() -> {
+                List<Journal.Entry> rows = source.search(query, date, tags);
+                runOnUiThread(() -> {
+                    if (request == generation && !isDestroyed()) showRows(rows);
+                });
+            });
+        }, query.isEmpty() ? 0 : 160);
+    }
+
+    private void showRows(List<Journal.Entry> rows) {
+        results.removeAllViews();
+        if (rows.isEmpty()) {
+            TextView empty = label(journal == null ? "Открываем дневник…" :
+                    journal.entries.isEmpty() ? "Здесь появятся ваши записи\nпо дням" :
+                    "Ничего не найдено\nПопробуйте изменить фильтры", 17, MUTED, false);
+            empty.setGravity(Gravity.CENTER);
+            fill(results, empty);
+            return;
+        }
         ListView list = new ListView(this);
         list.setDivider(null);
         list.setSelector(android.R.color.transparent);
@@ -298,7 +399,7 @@ public class MainActivity extends Activity {
             }
         });
         list.setOnItemClickListener((parent, view, index, id) -> openEntry(rows.get(index)));
-        fill(history, list);
+        fill(results, list);
     }
 
     private void focusMode(boolean active) {
@@ -317,6 +418,8 @@ public class MainActivity extends Activity {
     }
 
     private void openEntry(Journal.Entry entry) {
+        if (journal.entries.get(entry.id) != entry) { render(); return; }
+        hideKeyboard();
         reading = entry.id;
         focusMode(true);
         history.setVisibility(View.GONE);
@@ -390,32 +493,143 @@ public class MainActivity extends Activity {
         update();
     }
 
-    private void chooseTags(Journal.Entry entry) {
-        String[] names = journal.tags.toArray(new String[0]);
-        Set<String> choice = new LinkedHashSet<>(entry == null ? selected : entry.tags);
-        boolean[] checked = new boolean[names.length];
-        for (int i = 0; i < names.length; i++) checked[i] = choice.contains(names[i]);
-        AlertDialog.Builder picker = new AlertDialog.Builder(this).setTitle("Теги записи");
-        if (names.length == 0) picker.setMessage("Добавьте первый тег в разделе «Управление».");
-        else picker.setMultiChoiceItems(names, checked, (d, i, enabled) -> {
-            if (enabled) choice.add(names[i]);
-            else choice.remove(names[i]);
-        });
-        picker.setNegativeButton("Отмена", null)
-                .setPositiveButton("Готово", (d, i) -> applyTags(entry, choice, null))
-                .setNeutralButton("Управление", (d, i) -> applyTags(entry, choice, this::manageTags))
-                .show();
-    }
+    private void chooseTags(Journal.Entry entry) { tagSheet(entry, false, false); }
+    private void manageTags() { tagSheet(null, true, false); }
 
-    private void applyTags(Journal.Entry entry, Set<String> choice, Runnable after) {
-        if (entry == null) setDraftTags(choice);
-        else if (!entry.tags.equals(choice)) {
-            Journal next = journal.copy();
-            next.entries.put(entry.id, new Journal.Entry(entry.id, entry.date, entry.text, choice));
-            saveTags(next, after);
-            return;
+    private void tagSheet(Journal.Entry entry, boolean manage, boolean filtering) {
+        hideKeyboard();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout panel = box(true);
+        panel.setBackground(pill(Color.WHITE, 28));
+        panel.setPadding(dp(18), dp(12), dp(18), dp(18));
+        TextView title = label(filtering ? "Фильтр по тегам" : manage ? "Мои теги" :
+                "Теги записи", 21, INK, true);
+        panel.addView(title, -1, dp(48));
+        Set<String> choice = new LinkedHashSet<>(filtering ? filters :
+                entry == null ? selected : entry.tags);
+        Journal next = journal.copy();
+        LinearLayout list = box(true);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        EditText input = field("Название тега");
+        LinearLayout add = box(false);
+        fill(add, input);
+        TextView plus = action("＋", () -> {});
+        plus.setTextSize(22);
+        plus.setContentDescription("Добавить тег");
+        plus.setPadding(0,0,0,0);
+        styleFilter(plus, "＋", true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        lp.setMarginStart(dp(8));
+        add.addView(plus, lp);
+        if (!filtering) panel.addView(add, -1, dp(58));
+        else panel.addView(label("Записи со всеми выбранными тегами", 14, MUTED, false));
+        fill(panel, scroll);
+
+        class Rows {
+            void refresh() {
+                list.removeAllViews();
+                if (next.tags.isEmpty()) list.addView(label("Тегов пока нет", 16, MUTED, false), -1, dp(64));
+                for (String name : next.tags) {
+                    LinearLayout row = box(false);
+                    TextView text = label("# " + name, 16, INK, true);
+                    text.setPadding(dp(14), dp(12), dp(6), dp(12));
+                    row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+                    TextView mark = label("", 20, INK, true);
+                    mark.setGravity(Gravity.CENTER);
+                    row.addView(mark, dp(48), dp(48));
+                    Runnable paint = () -> {
+                        boolean active = !manage && choice.contains(name);
+                        row.setBackground(pill(active ? INK : SOFT, 20));
+                        text.setTextColor(active ? Color.WHITE : INK);
+                        mark.setText(manage ? "−" : active ? "✓" : "+");
+                        mark.setTextColor(manage ? 0xffb62929 : active ? Color.WHITE : MUTED);
+                        row.setSelected(active);
+                        row.setContentDescription((manage ? "Удалить тег " : "Тег ") + name);
+                    };
+                    paint.run();
+                    row.setOnClickListener(v -> {
+                        if (manage) {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("Удалить тег «" + name + "»?")
+                                    .setMessage("Текст всех записей сохранится.")
+                                    .setNegativeButton("Отмена", null)
+                                    .setPositiveButton("Удалить", (d, i) -> {
+                                        next.tags.remove(name);
+                                        refresh();
+                                    }).show();
+                        } else {
+                            if (!choice.add(name)) choice.remove(name);
+                            paint.run();
+                            row.setAlpha(.65f);
+                            row.animate().alpha(1).setDuration(150).start();
+                        }
+                    });
+                    LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+                    layout.topMargin = dp(8);
+                    list.addView(row, layout);
+                }
+            }
+
+            boolean create() {
+                String name;
+                try { name = Journal.normalize(input.getText().toString()); }
+                catch (IllegalArgumentException ex) {
+                    input.setError("Введите от 1 до 40 символов");
+                    return false;
+                }
+                if (!next.tags.add(name)) {
+                    input.setError("Такой тег уже есть");
+                    return false;
+                }
+                if (!manage) choice.add(name);
+                input.setText("");
+                refresh();
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                return true;
+            }
         }
-        if (after != null) after.run();
+        Rows rows = new Rows();
+        rows.refresh();
+        plus.setOnClickListener(v -> rows.create());
+        input.setOnEditorActionListener((v, id, key) -> { rows.create(); return true; });
+        LinearLayout actions = box(false);
+        actions.addView(action(filtering ? "Сбросить" : "Отмена", () -> {
+            dialog.dismiss();
+            if (filtering) { filters.clear(); render(); }
+        }));
+        TextView done = action(filtering ? "Применить" : "Готово", () -> {
+            if (!input.getText().toString().trim().isEmpty() && !rows.create()) return;
+            dialog.dismiss();
+            if (filtering) {
+                filters.clear();
+                filters.addAll(choice);
+                render();
+                return;
+            }
+            Journal changed = next;
+            for (String tag : journal.tags)
+                if (!next.tags.contains(tag)) changed = changed.withoutTag(tag);
+            if (entry != null)
+                changed.entries.put(entry.id, new Journal.Entry(entry.id, entry.date, entry.text, choice));
+            if (entry == null && !manage && changed.tags.equals(journal.tags)) setDraftTags(choice);
+            else saveTags(changed, entry == null && !manage ? () -> setDraftTags(choice) : null);
+        });
+        done.setBackground(pill(INK, 26));
+        done.setTextColor(Color.WHITE);
+        fill(actions, done);
+        LinearLayout.LayoutParams bottom = new LinearLayout.LayoutParams(-1, dp(50));
+        bottom.topMargin = dp(12);
+        panel.addView(actions, bottom);
+        dialog.setContentView(panel);
+        Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setGravity(Gravity.BOTTOM);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        window.setDimAmount(.32f);
+        dialog.show();
+        window.setLayout(-1, Math.min(dp(520), (int)(getResources().getDisplayMetrics().heightPixels * .86)));
     }
 
     private void saveTags(Journal next, Runnable after) {
@@ -432,48 +646,6 @@ public class MainActivity extends Activity {
             }
             if (after != null) after.run();
         }, "Не удалось сохранить теги");
-    }
-
-    private void manageTags() {
-        String[] names = journal.tags.toArray(new String[0]);
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Управление тегами");
-        if (names.length == 0) dialog.setMessage("Тегов пока нет");
-        else {
-            String[] rows = new String[names.length];
-            for (int i = 0; i < names.length; i++) rows[i] = "Удалить  #" + names[i];
-            dialog.setItems(rows, (d, i) -> new AlertDialog.Builder(this)
-                    .setTitle("Удалить тег «" + names[i] + "»?")
-                    .setMessage("Тег исчезнет из всех записей. Текст записей сохранится.")
-                    .setNegativeButton("Отмена", (cancel, button) -> manageTags())
-                    .setPositiveButton("Удалить", (confirm, button) ->
-                            saveTags(journal.withoutTag(names[i]), this::manageTags)).show());
-        }
-        dialog.setNegativeButton("Закрыть", null)
-                .setPositiveButton("+ Добавить", (d, i) -> addTag()).show();
-    }
-
-    private void addTag() {
-        EditText input = new EditText(this);
-        input.setHint("Название тега");
-        input.setSingleLine();
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Новый тег")
-                .setView(input).setNegativeButton("Отмена", null)
-                .setPositiveButton("Добавить", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String name;
-            try { name = Journal.normalize(input.getText().toString()); }
-            catch (IllegalArgumentException ex) {
-                input.setError("Введите от 1 до 40 символов");
-                return;
-            }
-            Journal next = journal.copy();
-            if (!next.tags.add(name)) {
-                input.setError("Такой тег уже есть");
-                return;
-            }
-            dialog.dismiss();
-            saveTags(next, this::manageTags);
-        });
     }
 
     private void menu() {

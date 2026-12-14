@@ -115,9 +115,27 @@ final class Journal {
         return new JSONObject().put("version", 1).put("tags", new JSONArray(tags)).put("entries", rows).toString(2);
     }
 
+    private static String fold(String text) {
+        return text.toLowerCase(Locale.ROOT).replace('ё', 'е');
+    }
+
+    List<Entry> search(String query, java.time.LocalDate day, Set<String> filters) {
+        String[] words = fold(query.trim()).split("\\s+");
+        List<Entry> matches = new ArrayList<>();
+        outer: for (Entry entry : entries.values()) {
+            if (day != null && !day.equals(entry.date.toLocalDate())) continue;
+            if (!entry.tags.containsAll(filters)) continue;
+            if (!words[0].isEmpty()) {
+                String text = fold(entry.text);
+                for (String word : words) if (!text.contains(word)) continue outer;
+            }
+            matches.add(entry);
+        }
+        matches.sort(Comparator.comparing((Entry e) -> e.date.toLocalDateTime()).reversed());
+        return matches;
+    }
+
     List<Entry> history() {
-        List<Entry> sorted = new ArrayList<>(entries.values());
-        sorted.sort(Comparator.comparing((Entry e) -> e.date.toLocalDateTime()).reversed());
-        return sorted;
+        return search("", null, Collections.emptySet());
     }
 }

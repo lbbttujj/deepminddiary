@@ -50,6 +50,21 @@ public class JournalTest {
         for (String name : tagged.tags) removed = removed.withoutTag(name);
         assert Journal.load(removed.encode()).tags.isEmpty();
         assert tagged.without(key).tags.size() == 4;
+        Journal search = Journal.fresh();
+        java.time.LocalDate day = java.time.LocalDate.of(2026, 3, 5);
+        java.util.Set<String> both = new java.util.HashSet<>(java.util.Arrays.asList("цели", "работа"));
+        Journal.Entry match = new Journal.Entry(UUID.randomUUID(),
+                OffsetDateTime.parse("2026-03-05T00:10:00+05:00"), "План на год завершён", both);
+        search.entries.put(match.id, match);
+        Journal.Entry other = new Journal.Entry(UUID.randomUUID(), match.date.plusDays(1),
+                "План на год", java.util.Collections.singleton("цели"));
+        search.entries.put(other.id, other);
+        assert search.search("ЗАВЕРШЕН  план", day, both).get(0) == match;
+        assert search.search("план", null, both).size() == 1;
+        assert search.search("план", day.plusDays(1), both).isEmpty();
+        assert search.search("план отсутствует", day, both).isEmpty();
+        assert search.search("", day, java.util.Collections.emptySet()).size() == 1;
+        assert search.history().get(0) == other;
         System.out.println("Journal tests passed");
     }
 }
