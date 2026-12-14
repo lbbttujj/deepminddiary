@@ -1,0 +1,379 @@
+package diary.local;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.*;
+import android.util.AtomicFile;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.concurrent.*;
+
+public class MainActivity extends Activity {
+    private static final int INK = 0xff191919, MUTED = 0xff686868, SOFT = 0xfff5f5f5;
+    private static final int EXPORT = 1, IMPORT = 2;
+    private static final Locale RU = new Locale("ru");
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private LinearLayout root, compose, history;
+    private TextView writeTab, historyTab, save, count, today;
+    private EditText editor;
+    private Journal journal;
+    private AtomicFile file;
+    private boolean busy, showingHistory;
+    private SharedPreferences drafts;
+
+    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+    private LinearLayout box(boolean vertical) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private GradientDrawable pill(int color, int radius) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radius));
+        return bg;
+    }
+
+    private TextView label(String s, int size, int color, boolean medium) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        if (medium) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return t;
+    }
+
+    private TextView action(String title, Runnable click) {
+        TextView v = label(title, 15, INK, true);
+        v.setGravity(Gravity.CENTER);
+        v.setMinHeight(dp(48));
+        v.setPadding(dp(16), 0, dp(16), 0);
+        v.setOnClickListener(view -> click.run());
+        return v;
+    }
+
+    private void fill(LinearLayout parent, View v) {
+        boolean vertical = parent.getOrientation() == LinearLayout.VERTICAL;
+        parent.addView(v, new LinearLayout.LayoutParams(vertical ? -1 : 0, vertical ? 0 : -1, 1));
+    }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setStatusBarColor(Color.WHITE);
+        getWindow().setNavigationBarColor(Color.WHITE);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        drafts = getSharedPreferences("draft", MODE_PRIVATE);
+        file = new AtomicFile(new File(getFilesDir(), "diary.json"));
+        root = box(true);
+        root.setBackgroundColor(Color.WHITE);
+        root.setPadding(dp(18), dp(6), dp(18), dp(14));
+        setContentView(root);
+
+        LinearLayout top = box(false);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.book);
+        top.addView(logo, dp(30), dp(30));
+        TextView title = label("Дневник", 21, INK, true);
+        title.setPadding(dp(10), 0, 0, 0);
+        fill(top, title);
+        TextView menu = action("•••", this::menu);
+        menu.setContentDescription("Экспорт и импорт");
+        menu.setBackground(pill(SOFT, 28));
+        top.addView(menu, dp(54), dp(48));
+        root.addView(top, -1, dp(60));
+
+        LinearLayout tabs = box(false);
+        tabs.setBackground(pill(SOFT, 30));
+        tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
+        writeTab = action("Запись", () -> select(false));
+        historyTab = action("История", () -> select(true));
+        fill(tabs, writeTab);
+        fill(tabs, historyTab);
+        root.addView(tabs, -1, dp(56));
+
+        compose = box(true);
+        today = label("", 17, INK, true);
+        compose.addView(today, -1, dp(60));
+        LinearLayout card = box(true);
+        card.setBackground(pill(SOFT, 26));
+        card.setPadding(dp(16), dp(12), dp(12), dp(12));
+        editor = new EditText(this);
+        editor.setBackground(null);
+        editor.setTextSize(18);
+        editor.setTextColor(INK);
+        editor.setHintTextColor(MUTED);
+        editor.setHint("Чем хочется поделиться?");
+        editor.setGravity(Gravity.TOP | Gravity.START);
+        editor.setLineSpacing(dp(4), 1);
+        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        editor.setText(drafts.getString("text", ""));
+        editor.setSelection(editor.length());
+        fill(card, editor);
+        LinearLayout foot = box(false);
+        count = label("", 13, MUTED, false);
+        fill(foot, count);
+        save = action("Сохранить  ↑", this::save);
+        save.setTextColor(Color.WHITE);
+        save.setBackground(pill(INK, 26));
+        foot.addView(save);
+        card.addView(foot, -1, dp(50));
+        fill(compose, card);
+        fill(root, compose);
+        history = box(true);
+        fill(root, history);
+        editor.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int start,int n,int after) {}
+            public void onTextChanged(CharSequence s,int start,int before,int n) {}
+            public void afterTextChanged(Editable s) { update(); }
+        });
+        select(state != null && state.getBoolean("history"));
+        task(() -> {
+            try { return new Journal().merge(read(file.openRead())); }
+            catch (FileNotFoundException e) {
+                if (file.getBaseFile().exists()) throw e;
+                return new Journal();
+            }
+        }, result -> {
+            journal = result;
+            if (showingHistory) render();
+        }, "Не удалось открыть дневник. Файл оставлен без изменений.");
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        today.setText("Сегодня, " + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMMM", RU)));
+    }
+
+    @Override protected void onPause() {
+        drafts.edit().putString("text", editor.getText().toString()).apply();
+        super.onPause();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("history", showingHistory);
+        super.onSaveInstanceState(out);
+    }
+
+    private void select(boolean past) {
+        showingHistory = past;
+        for (TextView tab : new TextView[]{writeTab, historyTab}) {
+            boolean active = (tab == historyTab) == past;
+            tab.setSelected(active);
+            tab.setTextColor(active ? INK : MUTED);
+            tab.setBackground(pill(active ? Color.WHITE : Color.TRANSPARENT, 26));
+            tab.setElevation(active ? dp(2) : 0);
+        }
+        if (past) {
+            hideKeyboard();
+            render();
+        }
+        View page = past ? history : compose;
+        (past ? compose : history).setVisibility(View.GONE);
+        page.setVisibility(View.VISIBLE);
+        page.setAlpha(0);
+        page.setTranslationY(dp(8));
+        page.animate().alpha(1).translationY(0).setDuration(210).start();
+    }
+
+    private void hideKeyboard() {
+        editor.clearFocus();
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(editor.getWindowToken(), 0);
+    }
+
+    private void update() {
+        boolean enabled = journal != null && !busy && !editor.getText().toString().trim().isEmpty();
+        save.setEnabled(enabled);
+        save.setAlpha(enabled ? 1f : .38f);
+        count.setText(editor.length() == 0 ? "" : String.valueOf(editor.length()));
+    }
+
+    private void save() {
+        String text = editor.getText().toString();
+        Journal.Entry item = new Journal.Entry(UUID.randomUUID(), OffsetDateTime.now(), text);
+        Journal next = new Journal();
+        next.entries.putAll(journal.entries);
+        next.entries.put(item.id, item);
+        task(() -> persist(next), result -> {
+            journal = result;
+            if (text.equals(editor.getText().toString())) {
+                editor.setText("");
+                drafts.edit().remove("text").apply();
+                hideKeyboard();
+            }
+            if (showingHistory) render();
+            toast("Запись сохранена");
+        }, "Не удалось сохранить. Проверьте свободное место и размер дневника.");
+    }
+
+    private void render() {
+        history.removeAllViews();
+        if (journal == null || journal.entries.isEmpty()) {
+            TextView empty = label(journal == null ? "Открываем дневник…" :
+                    "Здесь появятся ваши записи\nпо дням", 17, MUTED, false);
+            empty.setGravity(Gravity.CENTER);
+            fill(history, empty);
+            return;
+        }
+        List<Journal.Entry> rows = journal.history();
+        ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setSelector(android.R.color.transparent);
+        list.setAdapter(new BaseAdapter() {
+            public int getCount() { return rows.size(); }
+            public Journal.Entry getItem(int i) { return rows.get(i); }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View reuse, ViewGroup parent) {
+                Journal.Entry e = getItem(i);
+                LinearLayout row = box(true);
+                if (i == 0 || !getItem(i-1).date.toLocalDate().equals(e.date.toLocalDate()))
+                    row.addView(label(e.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy · EEEE", RU)),
+                            17, INK, true), -1, dp(60));
+                LinearLayout panel = box(true);
+                panel.setPadding(dp(18), dp(14), dp(18), dp(18));
+                panel.setBackground(pill(SOFT, 22));
+                panel.addView(label(e.date.format(DateTimeFormatter.ofPattern("HH:mm")), 13, MUTED, true));
+                TextView body = label(e.text, 17, INK, false);
+                body.setPadding(0, dp(6), 0, 0);
+                body.setLineSpacing(dp(3), 1);
+                body.setMaxLines(5);
+                body.setEllipsize(TextUtils.TruncateAt.END);
+                panel.addView(body);
+                row.addView(panel);
+                row.setPadding(0, 0, 0, dp(10));
+                return row;
+            }
+        });
+        list.setOnItemClickListener((parent, view, index, id) -> {
+            Journal.Entry e = rows.get(index);
+            new AlertDialog.Builder(this).setTitle(e.date.format(
+                    DateTimeFormatter.ofPattern("d MMMM yyyy, HH:mm", RU)))
+                    .setMessage(e.text).setPositiveButton("Закрыть", null).show();
+        });
+        fill(history, list);
+    }
+
+    private void menu() {
+        if (busy || journal == null) { toast("Дневник пока недоступен"); return; }
+        new AlertDialog.Builder(this).setTitle("Данные дневника")
+                .setItems(new String[]{"Сохранить и поделиться JSON", "Импортировать JSON"}, (d, i) -> {
+                    Intent pick = new Intent(i == 0 ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+                    pick.addCategory(Intent.CATEGORY_OPENABLE);
+                    pick.setType(i == 0 ? "application/json" : "*/*");
+                    if (i == 0) pick.putExtra(Intent.EXTRA_TITLE, "diary-" + LocalDate.now() + ".json");
+                    try { startActivityForResult(pick, i == 0 ? EXPORT : IMPORT); }
+                    catch (ActivityNotFoundException e) { toast("Файловый менеджер недоступен"); }
+                }).show();
+    }
+
+    @Override protected void onActivityResult(int request, int code, Intent data) {
+        super.onActivityResult(request, code, data);
+        if (code != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        // Queue behind initial loading if Android recreated the activity in the picker.
+        if (busy) {
+            root.postDelayed(() -> { if (!isDestroyed()) onActivityResult(request, code, data); }, 100);
+            return;
+        }
+        if (journal == null) { toast("Дневник недоступен"); return; }
+        Journal snapshot = journal;
+        if (request == EXPORT) {
+            task(() -> {
+                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    out.write(snapshot.encode().getBytes(StandardCharsets.UTF_8));
+                }
+                return uri;
+            }, saved -> new AlertDialog.Builder(this).setTitle("Файл сохранён")
+                    .setMessage("JSON содержит все записи в открытом виде.")
+                    .setNegativeButton("Готово", null)
+                    .setPositiveButton("Поделиться", (d, i) -> {
+                        Intent send = new Intent(Intent.ACTION_SEND).setType("application/json")
+                                .putExtra(Intent.EXTRA_STREAM, saved)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(send, "Поделиться дневником"));
+                    }).show(), "Не удалось записать файл");
+        } else if (request == IMPORT) {
+            task(() -> snapshot.merge(read(getContentResolver().openInputStream(uri))), merged -> {
+                int added = merged.entries.size() - snapshot.entries.size();
+                if (added == 0) { toast("Новых записей нет"); return; }
+                new AlertDialog.Builder(this).setTitle("Добавить записи: " + added + "?")
+                        .setMessage("Текущие записи сохранятся.")
+                        .setNegativeButton("Отмена", null)
+                        .setPositiveButton("Добавить", (d, i) -> task(() -> persist(merged), result -> {
+                            journal = result;
+                            select(true);
+                            toast("Добавлено: " + added);
+                        }, "Не удалось сохранить дневник. Лимит — 16 МБ.")).show();
+            }, "Проверьте формат JSON, размер файла и совпадения ID. Дневник не изменён.");
+        }
+    }
+
+    private String read(InputStream stream) throws IOException {
+        try (InputStream in = stream; ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                if (bytes.size() + n > Journal.LIMIT) throw new IOException();
+                bytes.write(buffer, 0, n);
+            }
+            return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString();
+        }
+    }
+
+    private Journal persist(Journal next) throws Exception {
+        byte[] bytes = next.encode().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > Journal.LIMIT) throw new IOException();
+        FileOutputStream out = file.startWrite();
+        try {
+            out.write(bytes);
+            out.getFD().sync();
+            file.finishWrite(out);
+        } catch (IOException e) {
+            file.failWrite(out);
+            throw e;
+        }
+        return next;
+    }
+
+    private <T> void task(Callable<T> work, java.util.function.Consumer<T> success, String error) {
+        busy = true;
+        update();
+        IO.execute(() -> {
+            try {
+                T value = work.call();
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    busy = false;
+                    success.accept(value);
+                    update();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    busy = false;
+                    update();
+                    toast(error);
+                });
+            }
+        });
+    }
+
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
+}
