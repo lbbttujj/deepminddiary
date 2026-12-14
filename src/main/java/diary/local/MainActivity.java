@@ -22,7 +22,10 @@ public class MainActivity extends Activity {
     private static final int EXPORT = 1, IMPORT = 2;
     private static final Locale RU = new Locale("ru");
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
-    private LinearLayout root, compose, history;
+    private LinearLayout root, compose, history, top, tabs, reader, card;
+    private TextView expand, delete;
+    private UUID reading;
+    private boolean expanded;
     private TextView writeTab, historyTab, save, count, today;
     private EditText editor;
     private Journal journal;
@@ -83,7 +86,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(18), dp(6), dp(18), dp(14));
         setContentView(root);
 
-        LinearLayout top = box(false);
+        top = box(false);
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.book);
         top.addView(logo, dp(30), dp(30));
@@ -96,7 +99,7 @@ public class MainActivity extends Activity {
         top.addView(menu, dp(54), dp(48));
         root.addView(top, -1, dp(60));
 
-        LinearLayout tabs = box(false);
+        tabs = box(false);
         tabs.setBackground(pill(SOFT, 30));
         tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
         writeTab = action("Запись", () -> select(false));
@@ -107,8 +110,12 @@ public class MainActivity extends Activity {
 
         compose = box(true);
         today = label("", 17, INK, true);
-        compose.addView(today, -1, dp(60));
-        LinearLayout card = box(true);
+        LinearLayout heading = box(false);
+        fill(heading, today);
+        expand = action("Развернуть", () -> expandEditor(!expanded));
+        heading.addView(expand);
+        compose.addView(heading, -1, dp(56));
+        card = box(true);
         card.setBackground(pill(SOFT, 26));
         card.setPadding(dp(16), dp(12), dp(12), dp(12));
         editor = new EditText(this);
@@ -136,12 +143,23 @@ public class MainActivity extends Activity {
         fill(root, compose);
         history = box(true);
         fill(root, history);
+        reader = box(true);
+        reader.setVisibility(View.GONE);
+        fill(root, reader);
+        editor.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         editor.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s,int start,int n,int after) {}
             public void onTextChanged(CharSequence s,int start,int before,int n) {}
             public void afterTextChanged(Editable s) { update(); }
         });
         select(state != null && state.getBoolean("history"));
+        if (state != null && !showingHistory) {
+            expandEditor(state.getBoolean("expanded"));
+            int start = state.getInt("start", editor.length());
+            int end = state.getInt("end", editor.length());
+            if (start >= 0 && end >= 0 && Math.max(start, end) <= editor.length())
+                editor.setSelection(start, end);
+        }
         task(() -> {
             try { return new Journal().merge(read(file.openRead())); }
             catch (FileNotFoundException e) {
@@ -150,7 +168,13 @@ public class MainActivity extends Activity {
             }
         }, result -> {
             journal = result;
-            if (showingHistory) render();
+            if (showingHistory) {
+                render();
+                if (state != null && state.containsKey("reading")) {
+                    Journal.Entry entry = journal.entries.get(UUID.fromString(state.getString("reading")));
+                    if (entry != null) openEntry(entry);
+                }
+            }
         }, "Не удалось открыть дневник. Файл оставлен без изменений.");
     }
 
@@ -166,6 +190,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("history", showingHistory);
+        out.putBoolean("expanded", expanded);
+        out.putInt("start", editor.getSelectionStart());
+        out.putInt("end", editor.getSelectionEnd());
+        if (reading != null) out.putString("reading", reading.toString());
         super.onSaveInstanceState(out);
     }
 
@@ -200,6 +228,7 @@ public class MainActivity extends Activity {
         boolean enabled = journal != null && !busy && !editor.getText().toString().trim().isEmpty();
         save.setEnabled(enabled);
         save.setAlpha(enabled ? 1f : .38f);
+        if (delete != null) delete.setEnabled(!busy);
         count.setText(editor.length() == 0 ? "" : String.valueOf(editor.length()));
     }
 
@@ -259,13 +288,82 @@ public class MainActivity extends Activity {
                 return row;
             }
         });
-        list.setOnItemClickListener((parent, view, index, id) -> {
-            Journal.Entry e = rows.get(index);
-            new AlertDialog.Builder(this).setTitle(e.date.format(
-                    DateTimeFormatter.ofPattern("d MMMM yyyy, HH:mm", RU)))
-                    .setMessage(e.text).setPositiveButton("Закрыть", null).show();
-        });
+        list.setOnItemClickListener((parent, view, index, id) -> openEntry(rows.get(index)));
         fill(history, list);
+    }
+
+    private void focusMode(boolean active) {
+        top.setVisibility(active ? View.GONE : View.VISIBLE);
+        tabs.setVisibility(active ? View.GONE : View.VISIBLE);
+    }
+
+    private void expandEditor(boolean active) {
+        expanded = active;
+        focusMode(active);
+        expand.setText(active ? "Свернуть" : "Развернуть");
+        card.setBackground(active ? null : pill(SOFT, 26));
+        int inset = active ? 0 : dp(12);
+        card.setPadding(active ? 0 : dp(16), inset, inset, inset);
+        editor.post(() -> editor.bringPointIntoView(editor.getSelectionEnd()));
+    }
+
+    private void openEntry(Journal.Entry entry) {
+        reading = entry.id;
+        focusMode(true);
+        history.setVisibility(View.GONE);
+        LinearLayout toolbar = box(false);
+        toolbar.addView(action("← Назад", this::closeEntry));
+        fill(toolbar, new Space(this));
+        delete = action("Удалить", () -> confirmDelete(entry));
+        delete.setTextColor(0xffbb2929);
+        delete.setEnabled(!busy);
+        toolbar.addView(delete);
+        reader.addView(toolbar, -1, dp(54));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout page = box(true);
+        String stamp = entry.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy · HH:mm", RU));
+        page.addView(label(stamp, 16, MUTED, true), -1, dp(52));
+        TextView body = label(entry.text, 19, INK, false);
+        body.setTextIsSelectable(true);
+        body.setLineSpacing(dp(5), 1);
+        body.setPadding(0, dp(8), 0, dp(32));
+        page.addView(body);
+        scroll.addView(page);
+        fill(reader, scroll);
+        reader.setVisibility(View.VISIBLE);
+        reader.setAlpha(0);
+        reader.animate().alpha(1).setDuration(180).start();
+    }
+
+    private void closeEntry() {
+        reader.setVisibility(View.GONE);
+        reader.removeAllViews();
+        reading = null;
+        delete = null;
+        focusMode(false);
+        history.setVisibility(View.VISIBLE);
+    }
+
+    private void confirmDelete(Journal.Entry entry) {
+        new AlertDialog.Builder(this).setTitle("Удалить запись?")
+                .setMessage("Отменить удаление нельзя.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Удалить", (dialog, which) -> {
+                    Journal snapshot = journal;
+                    task(() -> persist(snapshot.without(entry.id)), result -> {
+                        journal = result;
+                        if (entry.id.equals(reading)) closeEntry();
+                        if (showingHistory) render();
+                        toast("Запись удалена");
+                    }, "Не удалось удалить запись");
+                }).show();
+    }
+
+    @Override public void onBackPressed() {
+        if (reading != null) closeEntry();
+        else if (expanded) expandEditor(false);
+        else super.onBackPressed();
     }
 
     private void menu() {

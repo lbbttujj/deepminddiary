@@ -26,6 +26,14 @@ public class JournalTest {
                 assert copy.encode().equals(json);
             }
         }
+        UUID middle = copy.history().get(1).id;
+        Journal reduced = new Journal().merge(copy.without(middle).encode());
+        assert reduced.entries.size() == 2;
+        assert !reduced.entries.containsKey(middle);
+        assert copy.entries.size() == 3;
+        assert reduced.merge(json).entries.size() == 3;
+        for (Journal.Entry e : reduced.history()) reduced = reduced.without(e.id);
+        assert new Journal().merge(reduced.encode()).entries.isEmpty();
         System.out.println("Journal tests passed");
     }
 }

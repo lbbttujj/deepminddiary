@@ -40,6 +40,13 @@ final class Journal {
         return result;
     }
 
+    Journal without(UUID id) {
+        Journal result = new Journal();
+        result.entries.putAll(entries);
+        if (result.entries.remove(id) == null) throw new IllegalArgumentException();
+        return result;
+    }
+
     String encode() throws JSONException {
         JSONArray rows = new JSONArray();
         for (Entry e : entries.values())
