@@ -6,7 +6,14 @@ android {
         applicationId 'diary.local'
         minSdk 26
         targetSdk 34
-        versionCode 5
-        versionName '0.5'
+        versionCode 6
+        versionName '0.6'
     }
 }
+
+def pin = providers.environmentVariable("DIARY_PIN").orNull
+if (pin == null || !(pin ==~ /[0-9]{4}/)) {
+    throw new GradleException("Set DIARY_PIN to four digits before building")
+}
+def digest = java.security.MessageDigest.getInstance("SHA-256").digest(pin.getBytes("UTF-8"))
+android.defaultConfig.resValue "string", "pin_digest", "sha256_" + digest.encodeHex().toString()

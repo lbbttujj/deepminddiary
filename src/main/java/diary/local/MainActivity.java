@@ -80,6 +80,91 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(Color.WHITE);
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        initialState = state;
+        lock();
+    }
+
+    private Bundle initialState;
+    private Dialog gate;
+    private EditText codeField;
+    private boolean resumed;
+    private final Queue<Runnable> pending = new ArrayDeque<>();
+
+    private void lock() {
+        if (root != null) root.setVisibility(View.INVISIBLE);
+        if (gate != null) {
+            codeField.setText("");
+            return;
+        }
+        gate = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
+        gate.setCancelable(false);
+        gate.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        gate.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        LinearLayout panel = box(true);
+        panel.setGravity(Gravity.CENTER);
+        panel.setBackgroundColor(Color.WHITE);
+        panel.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.book);
+        panel.addView(icon, dp(52), dp(52));
+        TextView prompt = label("Введите PIN-код", 21, INK, true);
+        prompt.setGravity(Gravity.CENTER);
+        panel.addView(prompt, -1, dp(62));
+        codeField = field("");
+        codeField.setGravity(Gravity.CENTER);
+        codeField.setTextSize(24);
+        codeField.setLetterSpacing(.35f);
+        codeField.setSaveEnabled(false);
+        codeField.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        codeField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+        codeField.setContentDescription("PIN-код из четырёх цифр");
+        panel.addView(codeField, dp(212), dp(60));
+        TextView error = label("", 15, 0xffb62929, false);
+        error.setGravity(Gravity.CENTER);
+        panel.addView(error, -1, dp(44));
+        codeField.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int start,int n,int after) {}
+            public void onTextChanged(CharSequence s,int start,int before,int n) {}
+            public void afterTextChanged(Editable s) {
+                if (s.length() != 4) return;
+                if (!resumed || !Pin.matches(s.toString(), getString(R.string.pin_digest))) {
+                    s.clear();
+                    error.setText("Неверный PIN-код");
+                    return;
+                }
+                gate.dismiss();
+                gate = null;
+                codeField = null;
+                if (root == null) {
+                    openDiary(initialState);
+                    initialState = null;
+                }
+                root.setVisibility(View.VISIBLE);
+                refreshDay();
+                while (gate == null && !pending.isEmpty()) pending.remove().run();
+            }
+        });
+        gate.setContentView(panel);
+        gate.show();
+        gate.getWindow().setLayout(-1, -1);
+        codeField.requestFocus();
+    }
+
+    private void whenUnlocked(Runnable action) {
+        if (isDestroyed() || isFinishing()) return;
+        if (gate == null) action.run();
+        else pending.add(action);
+    }
+
+    @Override protected void onDestroy() {
+        if (gate != null) gate.dismiss();
+        pending.clear();
+        super.onDestroy();
+    }
+
+    private void openDiary(Bundle state) {
         drafts = getSharedPreferences("draft", MODE_PRIVATE);
         file = new AtomicFile(new File(getFilesDir(), "diary.json"));
         root = box(true);
@@ -192,15 +277,27 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (gate == null) refreshDay();
+    }
+
+    private void refreshDay() {
         today.setText("Сегодня, " + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMMM", RU)));
     }
 
     @Override protected void onPause() {
-        drafts.edit().putString("text", editor.getText().toString()).apply();
+        resumed = false;
+        if (!isFinishing()) lock();
+        if (editor != null) drafts.edit().putString("text", editor.getText().toString()).apply();
         super.onPause();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
+        if (root == null) {
+            if (initialState != null) out.putAll(initialState);
+            super.onSaveInstanceState(out);
+            return;
+        }
         out.putString("query", search.getText().toString());
         if (day != null) out.putString("day", day.toString());
         out.putStringArrayList("filters", new ArrayList<>(filters));
@@ -781,11 +878,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
+        whenUnlocked(() -> handleDocument(request, code, data));
+    }
+
+    private void handleDocument(int request, int code, Intent data) {
         if (code != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         // Queue behind initial loading if Android recreated the activity in the picker.
         if (busy) {
-            root.postDelayed(() -> { if (!isDestroyed()) onActivityResult(request, code, data); }, 100);
+            root.postDelayed(() -> { whenUnlocked(() -> handleDocument(request, code, data)); }, 100);
             return;
         }
         if (journal == null) { toast("Дневник недоступен"); return; }
@@ -859,19 +960,19 @@ public class MainActivity extends Activity {
         IO.execute(() -> {
             try {
                 T value = work.call();
-                runOnUiThread(() -> {
+                runOnUiThread(() -> whenUnlocked(() -> {
                     if (isDestroyed()) return;
                     busy = false;
                     success.accept(value);
                     update();
-                });
+                }));
             } catch (Exception e) {
-                runOnUiThread(() -> {
+                runOnUiThread(() -> whenUnlocked(() -> {
                     if (isDestroyed()) return;
                     busy = false;
                     update();
                     toast(error);
-                });
+                }));
             }
         });
     }
