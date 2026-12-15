@@ -77,6 +77,20 @@ public class JournalTest {
             search.edit(match.id, "  ", both);
             throw new AssertionError("Blank edit");
         } catch (IllegalArgumentException expected) {}
+        Journal named = search.edit(match.id, match.text, "  Итоги  ", both);
+        assert named.search("ИТОГИ план", day, both).size() == 1;
+        assert Journal.load(named.encode()).entries.get(match.id).title.equals("Итоги");
+        assert named.withoutTag("работа").entries.get(match.id).title.equals("Итоги");
+        assert search.merge(named.encode()).entries.get(match.id).title.equals("Итоги");
+        Journal renamed = named.edit(match.id, match.text, "Декабрь", both);
+        assert renamed.entries.get(match.id).title.equals("Декабрь");
+        Journal cleared = renamed.edit(match.id, match.text, "  ", both);
+        assert cleared.entries.get(match.id).title.isEmpty();
+        assert cleared.entries.get(match.id).date.equals(match.date);
+        assert cleared.entries.size() == search.entries.size();
+        org.json.JSONObject old = new org.json.JSONObject(search.encode());
+        old.getJSONArray("entries").getJSONObject(0).remove("title");
+        assert Journal.load(old.toString()).entries.get(match.id).title.isEmpty();
         System.out.println("Journal tests passed");
     }
 }

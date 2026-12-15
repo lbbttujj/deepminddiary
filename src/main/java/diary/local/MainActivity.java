@@ -164,6 +164,23 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private EditText draftTitle, revisionTitle;
+
+    private EditText titleField(String value) {
+        EditText input = new EditText(this);
+        input.setSingleLine();
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        input.setBackground(null);
+        input.setHint("Заголовок");
+        input.setContentDescription("Необязательный заголовок");
+        input.setHintTextColor(MUTED);
+        input.setTextColor(INK);
+        input.setTextSize(21);
+        input.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        input.setText(value);
+        return input;
+    }
+
     private void openDiary(Bundle state) {
         drafts = getSharedPreferences("draft", MODE_PRIVATE);
         file = new AtomicFile(new File(getFilesDir(), "diary.json"));
@@ -204,6 +221,8 @@ public class MainActivity extends Activity {
         card = box(true);
         card.setBackground(pill(SOFT, 26));
         card.setPadding(dp(16), dp(12), dp(12), dp(12));
+        draftTitle = titleField(drafts.getString("title", ""));
+        card.addView(draftTitle, -1, dp(46));
         editor = new EditText(this);
         editor.setBackground(null);
         editor.setTextSize(18);
@@ -288,7 +307,8 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         resumed = false;
         if (!isFinishing()) lock();
-        if (editor != null) drafts.edit().putString("text", editor.getText().toString()).apply();
+        if (editor != null) drafts.edit().putString("title", draftTitle.getText().toString())
+                .putString("text", editor.getText().toString()).apply();
         super.onPause();
     }
 
@@ -331,6 +351,7 @@ public class MainActivity extends Activity {
     }
 
     private void hideKeyboard() {
+        draftTitle.clearFocus();
         editor.clearFocus();
         getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .hideSoftInputFromWindow(editor.getWindowToken(), 0);
@@ -338,7 +359,10 @@ public class MainActivity extends Activity {
 
     private void update() {
         boolean enabled = journal != null && !busy && !editor.getText().toString().trim().isEmpty();
-        if (revision != null) revision.setEnabled(!busy);
+        if (revision != null) {
+            revision.setEnabled(!busy);
+            revisionTitle.setEnabled(!busy);
+        }
         save.setEnabled(enabled);
         save.setAlpha(enabled ? 1f : .38f);
         if (delete != null) delete.setEnabled(!busy);
@@ -349,15 +373,17 @@ public class MainActivity extends Activity {
 
     private void save() {
         String text = editor.getText().toString();
-        Journal.Entry item = new Journal.Entry(UUID.randomUUID(), OffsetDateTime.now(), text, selected);
+        String title = draftTitle.getText().toString();
+        Journal.Entry item = new Journal.Entry(UUID.randomUUID(), OffsetDateTime.now(), text, title, selected);
         Journal next = journal.copy();
         next.entries.put(item.id, item);
         task(() -> persist(next), result -> {
             journal = result;
-            if (text.equals(editor.getText().toString())) {
+            if (text.equals(editor.getText().toString()) && title.contentEquals(draftTitle.getText())) {
+                draftTitle.setText("");
                 setDraftTags(Collections.emptySet());
                 editor.setText("");
-                drafts.edit().remove("text").apply();
+                drafts.edit().remove("text").remove("title").apply();
                 hideKeyboard();
             }
             if (showingHistory) render();
@@ -490,6 +516,13 @@ public class MainActivity extends Activity {
                 panel.setBackground(pill(SOFT, 22));
                 panel.addView(label(e.date.format(DateTimeFormatter.ofPattern("HH:mm")), 13, MUTED, true));
                 if (!e.tags.isEmpty()) panel.addView(label(hashtags(e.tags), 14, MUTED, true));
+                if (!e.title.isEmpty()) {
+                    TextView heading = label(e.title, 19, INK, true);
+                    heading.setMaxLines(2);
+                    heading.setEllipsize(TextUtils.TruncateAt.END);
+                    heading.setPadding(0, dp(6), 0, 0);
+                    panel.addView(heading);
+                }
                 TextView body = label(e.text, 17, INK, false);
                 body.setPadding(0, dp(6), 0, 0);
                 body.setLineSpacing(dp(3), 1);
@@ -543,6 +576,12 @@ public class MainActivity extends Activity {
         LinearLayout page = box(true);
         String stamp = entry.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy · HH:mm", RU));
         page.addView(label(stamp, 16, MUTED, true), -1, dp(52));
+        if (!entry.title.isEmpty()) {
+            TextView heading = label(entry.title, 24, INK, true);
+            heading.setPadding(0, 0, 0, dp(12));
+            heading.setTextIsSelectable(true);
+            page.addView(heading);
+        }
         TextView tags = action(entry.tags.isEmpty() ? "+ Теги" : hashtags(entry.tags),
                 () -> { if (!busy) chooseTags(entry); });
         tags.setBackground(pill(SOFT, 20));
@@ -568,6 +607,7 @@ public class MainActivity extends Activity {
         if (revision == null) return null;
         Bundle draft = new Bundle();
         draft.putString("id", reading.toString());
+        draft.putString("title", revisionTitle.getText().toString());
         draft.putString("body", revision.getText().toString());
         draft.putInt("cursor", revision.getSelectionEnd());
         draft.putStringArrayList("tags", new ArrayList<>(revisedTags));
@@ -593,6 +633,8 @@ public class MainActivity extends Activity {
         reader.addView(bar, -1, dp(58));
         reader.addView(label(entry.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy · HH:mm", RU)),
                 15, MUTED, true), -1, dp(42));
+        revisionTitle = titleField(retained == null ? entry.title : retained.getString("title"));
+        reader.addView(revisionTitle, -1, dp(46));
         revision = new EditText(this);
         revision.setBackground(null);
         revision.setGravity(Gravity.TOP | Gravity.START);
@@ -620,6 +662,7 @@ public class MainActivity extends Activity {
     }
 
     private void finishEdit(Journal.Entry entry) {
+        revisionTitle = null;
         revision = null;
         revisionTags = null;
         closeEntry();
@@ -629,7 +672,7 @@ public class MainActivity extends Activity {
     private void cancelEdit() {
         if (busy) return;
         Journal.Entry entry = journal.entries.get(reading);
-        if (entry.text.contentEquals(revision.getText()) && entry.tags.equals(revisedTags)
+        if (entry.title.contentEquals(revisionTitle.getText()) && entry.text.contentEquals(revision.getText()) && entry.tags.equals(revisedTags)
                 && journal.tags.equals(availableTags)) {
             finishEdit(entry);
             return;
@@ -647,7 +690,7 @@ public class MainActivity extends Activity {
             revision.setError("Введите текст записи");
             return;
         }
-        Journal next = journal.edit(entry.id, text, revisedTags);
+        Journal next = journal.edit(entry.id, text, revisionTitle.getText().toString(), revisedTags);
         next.tags.addAll(availableTags);
         task(() -> persist(next), result -> {
             journal = result;
@@ -826,7 +869,7 @@ public class MainActivity extends Activity {
             for (String tag : journal.tags)
                 if (!next.tags.contains(tag)) changed = changed.withoutTag(tag);
             if (entry != null)
-                changed.entries.put(entry.id, new Journal.Entry(entry.id, entry.date, entry.text, choice));
+                changed.entries.put(entry.id, new Journal.Entry(entry.id, entry.date, entry.text, entry.title, choice));
             if (entry == null && !manage && changed.tags.equals(journal.tags)) setDraftTags(choice);
             else saveTags(changed, entry == null && !manage ? () -> setDraftTags(choice) : null);
         });

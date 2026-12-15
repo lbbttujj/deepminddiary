@@ -41,7 +41,7 @@ final class Journal {
             if (!entry.tags.contains(tag)) continue;
             Set<String> remaining = new LinkedHashSet<>(entry.tags);
             remaining.remove(tag);
-            next.entries.put(entry.id, new Entry(entry.id, entry.date, entry.text, remaining));
+            next.entries.put(entry.id, new Entry(entry.id, entry.date, entry.text, entry.title, remaining));
         }
         return next;
     }
@@ -59,6 +59,7 @@ final class Journal {
         final UUID id;
         final OffsetDateTime date;
         final String text;
+        final String title;
 
         final Set<String> tags;
 
@@ -67,7 +68,12 @@ final class Journal {
         }
 
         Entry(UUID id, OffsetDateTime date, String text, Set<String> tags) {
+            this(id, date, text, "", tags);
+        }
+
+        Entry(UUID id, OffsetDateTime date, String text, String title, Set<String> tags) {
             this.tags = Collections.unmodifiableSet(new LinkedHashSet<>(tags));
+            this.title = title.trim();
             if (text.trim().isEmpty()) throw new IllegalArgumentException();
             this.id = id;
             this.date = date;
@@ -86,25 +92,34 @@ final class Journal {
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.getJSONObject(i);
             Entry item = new Entry(UUID.fromString((String)row.get("id")),
-                    OffsetDateTime.parse((String)row.get("createdAt")), (String)row.get("text"), readTags(row));
+                    OffsetDateTime.parse((String)row.get("createdAt")), (String)row.get("text"),
+                    row.has("title") ? (String)row.get("title") : "", readTags(row));
             result.tags.addAll(item.tags);
             Entry existing = result.entries.putIfAbsent(item.id, item);
             if (existing != null && (!existing.date.equals(item.date) || !existing.text.equals(item.text)))
                 throw new IllegalArgumentException();
-            if (existing != null && !existing.tags.containsAll(item.tags)) {
+            if (existing != null && !existing.title.isEmpty() && !item.title.isEmpty()
+                    && !existing.title.equals(item.title)) throw new IllegalArgumentException();
+            if (existing != null && (!existing.tags.containsAll(item.tags)
+                    || (existing.title.isEmpty() && !item.title.isEmpty()))) {
                 Set<String> combined = new LinkedHashSet<>(existing.tags);
                 combined.addAll(item.tags);
-                result.entries.put(item.id, new Entry(item.id, item.date, item.text, combined));
+                result.entries.put(item.id, new Entry(item.id, item.date, item.text,
+                        existing.title.isEmpty() ? item.title : existing.title, combined));
             }
         }
         return result;
     }
 
     Journal edit(UUID id, String text, Set<String> names) {
+        return edit(id, text, entries.get(id).title, names);
+    }
+
+    Journal edit(UUID id, String text, String title, Set<String> names) {
         Entry original = Objects.requireNonNull(entries.get(id));
         Journal next = copy();
         next.tags.addAll(names);
-        next.entries.put(id, new Entry(id, original.date, text, names));
+        next.entries.put(id, new Entry(id, original.date, text, title, names));
         return next;
     }
 
@@ -118,7 +133,7 @@ final class Journal {
         JSONArray rows = new JSONArray();
         for (Entry e : entries.values())
             rows.put(new JSONObject().put("id", e.id.toString())
-                    .put("createdAt", e.date.toString()).put("text", e.text)
+                    .put("createdAt", e.date.toString()).put("text", e.text).put("title", e.title)
                     .put("tags", new JSONArray(e.tags)));
         return new JSONObject().put("version", 1).put("tags", new JSONArray(tags)).put("entries", rows).toString(2);
     }
@@ -134,7 +149,7 @@ final class Journal {
             if (day != null && !day.equals(entry.date.toLocalDate())) continue;
             if (!entry.tags.containsAll(filters)) continue;
             if (!words[0].isEmpty()) {
-                String text = fold(entry.text);
+                String text = fold(entry.title + " " + entry.text);
                 for (String word : words) if (!text.contains(word)) continue outer;
             }
             matches.add(entry);
