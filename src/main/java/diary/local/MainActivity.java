@@ -91,6 +91,65 @@ public class MainActivity extends Activity {
     private boolean resumed;
     private final Queue<Runnable> pending = new ArrayDeque<>();
 
+    private static final int CAMERA_REQUEST = 83;
+    private FrontPreview preview;
+    private TextView cameraToggle;
+    private boolean cameraOn, startAfterPermission, savingFrame;
+
+    private String[] photoPermissions() {
+        return android.os.Build.VERSION.SDK_INT >= 29
+                ? new String[]{android.Manifest.permission.CAMERA}
+                : new String[]{android.Manifest.permission.CAMERA, android.Manifest.permission.WRITE_EXTERNAL_STORAGE};
+    }
+
+    private boolean canPhotograph() {
+        for (String name : photoPermissions())
+            if (checkSelfPermission(name) != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+        return true;
+    }
+
+    private void toggleCamera() {
+        if (cameraOn) stopCamera();
+        else if (!canPhotograph()) requestPermissions(photoPermissions(), CAMERA_REQUEST);
+        else if (resumed && gate != null) {
+            cameraOn = true;
+            cameraToggle.setText("Выключить камеру");
+            preview.start();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        super.onRequestPermissionsResult(request, names, results);
+        if (request != CAMERA_REQUEST || gate == null) return;
+        if (!canPhotograph()) toast("Нет разрешения. Фото отключено");
+        else if (resumed) toggleCamera();
+        else startAfterPermission = true;
+    }
+
+    private void stopCamera() {
+        cameraOn = startAfterPermission = false;
+        if (preview != null) preview.stop();
+        if (cameraToggle != null) cameraToggle.setText("Включить камеру");
+    }
+
+    private void photographFailure() {
+        if (!cameraOn || !resumed || savingFrame) return;
+        Bitmap frame = preview.frame();
+        if (frame == null) {
+            toast("Камера ещё не готова. Фото не сохранено");
+            return;
+        }
+        savingFrame = true;
+        IO.execute(() -> {
+            boolean saved = FrontPreview.save(getContentResolver(), frame);
+            runOnUiThread(() -> {
+                savingFrame = false;
+                if (!isDestroyed() && gate != null && resumed)
+                    toast(saved ? "Фото в галерее" : "Не удалось сохранить фото");
+            });
+        });
+    }
+
     private void lock() {
         if (root != null) root.setVisibility(View.INVISIBLE);
         if (gate != null) {
@@ -106,12 +165,23 @@ public class MainActivity extends Activity {
         panel.setGravity(Gravity.CENTER);
         panel.setBackgroundColor(Color.WHITE);
         panel.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.drawable.book);
-        panel.addView(icon, dp(52), dp(52));
+        TextView notice = label("Если включить камеру, при ошибке PIN фото с фронтальной камеры сохранится в галерею.", 14, MUTED, false);
+        notice.setGravity(Gravity.CENTER);
+        notice.setPadding(dp(18), dp(6), dp(18), dp(4));
+        panel.addView(notice, -1, -2);
+        cameraToggle = action("Включить камеру", this::toggleCamera);
+        cameraToggle.setBackground(pill(SOFT, 26));
+        panel.addView(cameraToggle, -2, dp(48));
+        TextureView lens = new TextureView(this);
+        lens.setVisibility(View.GONE);
+        panel.addView(lens, dp(84), dp(84));
+        preview = new FrontPreview(lens, () -> {
+            stopCamera();
+            toast("Фронтальная камера недоступна");
+        });
         TextView prompt = label("Введите PIN-код", 21, INK, true);
         prompt.setGravity(Gravity.CENTER);
-        panel.addView(prompt, -1, dp(62));
+        panel.addView(prompt, -1, dp(44));
         codeField = field("");
         codeField.setGravity(Gravity.CENTER);
         codeField.setTextSize(24);
@@ -131,9 +201,13 @@ public class MainActivity extends Activity {
                 if (s.length() != 4) return;
                 if (!resumed || !Pin.matches(s.toString(), getString(R.string.pin_digest))) {
                     s.clear();
-                    error.setText("Неверный PIN-код");
+                    error.setText("нет, маленькая жирная жопа)");
+                    photographFailure();
                     return;
                 }
+                stopCamera();
+                preview = null;
+                cameraToggle = null;
                 gate.dismiss();
                 gate = null;
                 codeField = null;
@@ -146,7 +220,10 @@ public class MainActivity extends Activity {
                 while (gate == null && !pending.isEmpty()) pending.remove().run();
             }
         });
-        gate.setContentView(panel);
+        ScrollView gateScroll = new ScrollView(this);
+        gateScroll.setFillViewport(true);
+        gateScroll.addView(panel);
+        gate.setContentView(gateScroll);
         gate.show();
         gate.getWindow().setLayout(-1, -1);
         codeField.requestFocus();
@@ -159,6 +236,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        stopCamera();
         if (gate != null) gate.dismiss();
         pending.clear();
         super.onDestroy();
@@ -297,6 +375,10 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (startAfterPermission) {
+            startAfterPermission = false;
+            toggleCamera();
+        }
         if (gate == null) refreshDay();
     }
 
@@ -306,6 +388,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        stopCamera();
         if (!isFinishing()) lock();
         if (editor != null) drafts.edit().putString("title", draftTitle.getText().toString())
                 .putString("text", editor.getText().toString()).apply();
