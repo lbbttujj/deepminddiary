@@ -94,7 +94,9 @@ public class MainActivity extends Activity {
     private static final int CAMERA_REQUEST = 83;
     private FrontPreview preview;
     private TextView cameraNotice;
-    private boolean cameraOn, permissionRequested, savingFrame;
+    private boolean cameraOn, permissionRequested, savingFrame, permissionPending;
+    private final Runnable capture = this::photographFailure;
+    private final Runnable timeout = this::stopCamera;
 
     private String[] photoPermissions() {
         return android.os.Build.VERSION.SDK_INT >= 29
@@ -109,33 +111,48 @@ public class MainActivity extends Activity {
     }
 
     private void startLockCamera() {
-        if (!resumed || gate == null || cameraOn || isFinishing()) return;
+        if (!resumed || gate == null || cameraOn || savingFrame || isFinishing()) return;
         if (!canPhotograph()) {
             if (!permissionRequested) {
-                permissionRequested = true;
+                permissionRequested = permissionPending = true;
                 requestPermissions(photoPermissions(), CAMERA_REQUEST);
             }
             return;
         }
         cameraOn = true;
         cameraNotice.setVisibility(View.VISIBLE);
+        cameraNotice.postDelayed(timeout, 8000);
         preview.start();
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         super.onRequestPermissionsResult(request, names, results);
-        if (request == CAMERA_REQUEST && canPhotograph()) startLockCamera();
+        if (request != CAMERA_REQUEST || !permissionPending) return;
+        permissionPending = canPhotograph();
+        resumePendingPhoto();
+    }
+
+    private void resumePendingPhoto() {
+        if (resumed && permissionPending && canPhotograph()) {
+            permissionPending = false;
+            startLockCamera();
+        }
     }
 
     private void stopCamera() {
         cameraOn = false;
         if (preview != null) preview.stop();
-        if (cameraNotice != null) cameraNotice.setVisibility(View.GONE);
+        if (cameraNotice != null) {
+            cameraNotice.removeCallbacks(capture);
+            cameraNotice.removeCallbacks(timeout);
+            cameraNotice.setVisibility(View.GONE);
+        }
     }
 
     private void photographFailure() {
         if (!cameraOn || !resumed || savingFrame) return;
-        Bitmap frame = preview.frame();
+        Bitmap frame = cameraNotice.isShown() ? preview.frame() : null;
+        stopCamera();
         if (frame == null) return;
         savingFrame = true;
         IO.execute(() -> {
@@ -163,14 +180,16 @@ public class MainActivity extends Activity {
         panel.setGravity(Gravity.CENTER);
         panel.setBackgroundColor(Color.WHITE);
         panel.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        cameraNotice = label("При неверном PIN фото с фронтальной камеры сохранится в галерею.", 15, INK, true);
+        cameraNotice = label("Неверный PIN. Через 2 секунды фото с фронтальной камеры сохранится в галерею.", 15, INK, true);
         cameraNotice.setGravity(Gravity.CENTER);
         cameraNotice.setPadding(dp(18), dp(8), dp(18), dp(8));
         cameraNotice.setVisibility(View.GONE);
         TextureView lens = new TextureView(this);
         lens.setVisibility(View.GONE);
-        panel.addView(lens, dp(84), dp(84));
-        preview = new FrontPreview(lens, this::stopCamera);
+
+        preview = new FrontPreview(lens, this::stopCamera, () -> {
+            if (cameraOn && resumed) cameraNotice.postDelayed(capture, 2000);
+        });
         TextView prompt = label("Введите PIN-код", 21, INK, true);
         prompt.setGravity(Gravity.CENTER);
         panel.addView(prompt, -1, dp(44));
@@ -194,9 +213,10 @@ public class MainActivity extends Activity {
                 if (!resumed || !Pin.matches(s.toString(), getString(R.string.pin_digest))) {
                     s.clear();
                     error.setText("нет, маленькая жирная жопа)");
-                    photographFailure();
+                    startLockCamera();
                     return;
                 }
+                permissionPending = false;
                 stopCamera();
                 preview = null;
                 cameraNotice = null;
@@ -218,6 +238,9 @@ public class MainActivity extends Activity {
         LinearLayout screen = box(true);
         screen.setBackgroundColor(Color.WHITE);
         screen.addView(cameraNotice, -1, -2);
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(dp(84), dp(84));
+        placement.gravity = Gravity.CENTER_HORIZONTAL;
+        screen.addView(lens, placement);
         fill(screen, gateScroll);
         gate.setContentView(screen);
         gate.show();
@@ -371,7 +394,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        startLockCamera();
+        resumePendingPhoto();
         if (gate == null) refreshDay();
     }
 

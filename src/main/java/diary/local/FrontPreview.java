@@ -16,14 +16,15 @@ import java.io.OutputStream;
 @SuppressWarnings("deprecation")
 final class FrontPreview implements TextureView.SurfaceTextureListener {
     private final TextureView view;
-    private final Runnable failure;
+    private final Runnable failure, firstFrame;
     private Camera camera;
     private boolean active, ready;
     private int width, height;
 
-    FrontPreview(TextureView view, Runnable failure) {
+    FrontPreview(TextureView view, Runnable failure, Runnable firstFrame) {
         this.view = view;
         this.failure = failure;
+        this.firstFrame = firstFrame;
         view.setSurfaceTextureListener(this);
     }
 
@@ -76,7 +77,11 @@ final class FrontPreview implements TextureView.SurfaceTextureListener {
     }
 
     public void onSurfaceTextureAvailable(SurfaceTexture s, int w, int h) { open(s); }
-    public void onSurfaceTextureUpdated(SurfaceTexture s) { ready = camera != null; }
+    public void onSurfaceTextureUpdated(SurfaceTexture s) {
+        if (!active || ready || camera == null || !view.isShown() || !view.hasWindowFocus()) return;
+        ready = true;
+        firstFrame.run();
+    }
     public void onSurfaceTextureSizeChanged(SurfaceTexture s, int w, int h) {}
     public boolean onSurfaceTextureDestroyed(SurfaceTexture s) {
         if (active) failure.run();
