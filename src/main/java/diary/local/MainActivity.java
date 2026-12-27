@@ -93,8 +93,8 @@ public class MainActivity extends Activity {
 
     private static final int CAMERA_REQUEST = 83;
     private FrontPreview preview;
-    private TextView cameraToggle;
-    private boolean cameraOn, startAfterPermission, savingFrame;
+    private TextView cameraNotice;
+    private boolean cameraOn, permissionRequested, savingFrame;
 
     private String[] photoPermissions() {
         return android.os.Build.VERSION.SDK_INT >= 29
@@ -108,37 +108,35 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    private void toggleCamera() {
-        if (cameraOn) stopCamera();
-        else if (!canPhotograph()) requestPermissions(photoPermissions(), CAMERA_REQUEST);
-        else if (resumed && gate != null) {
-            cameraOn = true;
-            cameraToggle.setText("Выключить камеру");
-            preview.start();
+    private void startLockCamera() {
+        if (!resumed || gate == null || cameraOn || isFinishing()) return;
+        if (!canPhotograph()) {
+            if (!permissionRequested) {
+                permissionRequested = true;
+                requestPermissions(photoPermissions(), CAMERA_REQUEST);
+            }
+            return;
         }
+        cameraOn = true;
+        cameraNotice.setVisibility(View.VISIBLE);
+        preview.start();
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
         super.onRequestPermissionsResult(request, names, results);
-        if (request != CAMERA_REQUEST || gate == null) return;
-        if (!canPhotograph()) toast("Нет разрешения. Фото отключено");
-        else if (resumed) toggleCamera();
-        else startAfterPermission = true;
+        if (request == CAMERA_REQUEST && canPhotograph()) startLockCamera();
     }
 
     private void stopCamera() {
-        cameraOn = startAfterPermission = false;
+        cameraOn = false;
         if (preview != null) preview.stop();
-        if (cameraToggle != null) cameraToggle.setText("Включить камеру");
+        if (cameraNotice != null) cameraNotice.setVisibility(View.GONE);
     }
 
     private void photographFailure() {
         if (!cameraOn || !resumed || savingFrame) return;
         Bitmap frame = preview.frame();
-        if (frame == null) {
-            toast("Камера ещё не готова. Фото не сохранено");
-            return;
-        }
+        if (frame == null) return;
         savingFrame = true;
         IO.execute(() -> {
             boolean saved = FrontPreview.save(getContentResolver(), frame);
@@ -165,20 +163,14 @@ public class MainActivity extends Activity {
         panel.setGravity(Gravity.CENTER);
         panel.setBackgroundColor(Color.WHITE);
         panel.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        TextView notice = label("Если включить камеру, при ошибке PIN фото с фронтальной камеры сохранится в галерею.", 14, MUTED, false);
-        notice.setGravity(Gravity.CENTER);
-        notice.setPadding(dp(18), dp(6), dp(18), dp(4));
-        panel.addView(notice, -1, -2);
-        cameraToggle = action("Включить камеру", this::toggleCamera);
-        cameraToggle.setBackground(pill(SOFT, 26));
-        panel.addView(cameraToggle, -2, dp(48));
+        cameraNotice = label("При неверном PIN фото с фронтальной камеры сохранится в галерею.", 15, INK, true);
+        cameraNotice.setGravity(Gravity.CENTER);
+        cameraNotice.setPadding(dp(18), dp(8), dp(18), dp(8));
+        cameraNotice.setVisibility(View.GONE);
         TextureView lens = new TextureView(this);
         lens.setVisibility(View.GONE);
         panel.addView(lens, dp(84), dp(84));
-        preview = new FrontPreview(lens, () -> {
-            stopCamera();
-            toast("Фронтальная камера недоступна");
-        });
+        preview = new FrontPreview(lens, this::stopCamera);
         TextView prompt = label("Введите PIN-код", 21, INK, true);
         prompt.setGravity(Gravity.CENTER);
         panel.addView(prompt, -1, dp(44));
@@ -207,7 +199,7 @@ public class MainActivity extends Activity {
                 }
                 stopCamera();
                 preview = null;
-                cameraToggle = null;
+                cameraNotice = null;
                 gate.dismiss();
                 gate = null;
                 codeField = null;
@@ -223,7 +215,11 @@ public class MainActivity extends Activity {
         ScrollView gateScroll = new ScrollView(this);
         gateScroll.setFillViewport(true);
         gateScroll.addView(panel);
-        gate.setContentView(gateScroll);
+        LinearLayout screen = box(true);
+        screen.setBackgroundColor(Color.WHITE);
+        screen.addView(cameraNotice, -1, -2);
+        fill(screen, gateScroll);
+        gate.setContentView(screen);
         gate.show();
         gate.getWindow().setLayout(-1, -1);
         codeField.requestFocus();
@@ -375,10 +371,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (startAfterPermission) {
-            startAfterPermission = false;
-            toggleCamera();
-        }
+        startLockCamera();
         if (gate == null) refreshDay();
     }
 
