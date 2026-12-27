@@ -180,7 +180,7 @@ public class MainActivity extends Activity {
         panel.setGravity(Gravity.CENTER);
         panel.setBackgroundColor(Color.WHITE);
         panel.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        cameraNotice = label("Неверный PIN. Через 2 секунды фото с фронтальной камеры сохранится в галерею.", 15, INK, true);
+        cameraNotice = label("Неверный PIN. Через 1 секунду фронтальная камера сделает фото и сохранит его в галерею.", 15, INK, true);
         cameraNotice.setGravity(Gravity.CENTER);
         cameraNotice.setPadding(dp(18), dp(8), dp(18), dp(8));
         cameraNotice.setVisibility(View.GONE);
@@ -188,7 +188,7 @@ public class MainActivity extends Activity {
         lens.setVisibility(View.GONE);
 
         preview = new FrontPreview(lens, this::stopCamera, () -> {
-            if (cameraOn && resumed) cameraNotice.postDelayed(capture, 2000);
+            if (cameraOn && resumed) cameraNotice.postDelayed(capture, 1000);
         });
         TextView prompt = label("Введите PIN-код", 21, INK, true);
         prompt.setGravity(Gravity.CENTER);
